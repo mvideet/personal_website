@@ -4,8 +4,7 @@ import PropTypes from 'prop-types';
 import { Helmet } from 'react-helmet';
 import styled from 'styled-components';
 import { Layout } from '@components';
-import LatestPost from '../components/latest-post';
-import PostLink from '../components/post-link';
+import PostPreview from '../components/post-preview';
 
 const Archive = styled.div`
   h1 {
@@ -100,28 +99,8 @@ const Archive = styled.div`
     padding: 0;
   }
 
-  li {
-    border-left: 2px solid var(--border);
-    padding: 8px 0 8px 18px;
-
-    &:hover {
-      border-color: var(--fg);
-    }
-  }
-
-  .meta {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    color: var(--muted);
-    font-size: var(--fz-xs);
-  }
-
-  li > a {
-    text-decoration: none;
-    &:hover {
-      text-decoration: underline;
-    }
+  li:last-child article {
+    border-bottom: 0;
   }
 
   @media (max-width: 480px) {
@@ -186,7 +165,7 @@ const BlogPage = ({ location, data }) => {
       <Helmet title="Writing" />
       <Archive>
         <h1>Writing</h1>
-        {browsing && posts.length > 0 && <LatestPost post={posts[0]} />}
+        {browsing && posts.length > 0 && <PostPreview post={posts[0]} latest />}
         <div className="tools">
           <div className="filters" role="group" aria-label="Filter writing">
             {Object.keys(filters).map(name => (
@@ -216,12 +195,7 @@ const BlogPage = ({ location, data }) => {
             <ul>
               {entries.map(post => (
                 <li key={post.slug}>
-                  <PostLink {...post} />
-                  <div className="meta">
-                    <span>{post.date}</span>
-                    <span>{post.category === 'paper' ? 'Paper · arXiv ↗' : post.category}</span>
-                    {post.paperUrl && <a href={post.paperUrl}>Paper (PDF)</a>}
-                  </div>
+                  <PostPreview post={post} compact />
                 </li>
               ))}
             </ul>

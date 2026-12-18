@@ -1,9 +1,7 @@
 import React from 'react';
 import { Link, useStaticQuery, graphql } from 'gatsby';
-import { Section, RowList } from '../list';
-import CategoryTag from '../category-tag';
-import PostLink from '../post-link';
-import LatestPost from '../latest-post';
+import { Section } from '../list';
+import PostPreview from '../post-preview';
 
 const Blog = () => {
   const data = useStaticQuery(graphql`
@@ -29,25 +27,12 @@ const Blog = () => {
     }
   `);
 
-  const [latest, ...others] = data.posts.edges.map(({ node }) => node.frontmatter);
-
   return (
     <Section id="writing">
       <h2>Research &amp; writing</h2>
-      {latest && <LatestPost post={latest} />}
-      <RowList>
-        {others.map(frontmatter => (
-          <li key={frontmatter.slug}>
-            <span className="primary">
-              <PostLink {...frontmatter} />
-            </span>
-            <span className="meta">
-              <CategoryTag category={frontmatter.category} />
-              <span className="date">{frontmatter.date}</span>
-            </span>
-          </li>
-        ))}
-      </RowList>
+      {data.posts.edges.map(({ node: { frontmatter } }, index) => (
+        <PostPreview key={frontmatter.slug} post={frontmatter} latest={index === 0} />
+      ))}
       <Link className="more" to="/blog">
         Browse by topic →
       </Link>
