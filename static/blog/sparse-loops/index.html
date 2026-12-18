@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What Can a Looped Transformer Reuse? · Videet Mehta</title>
+<meta name="description" content="How we cached MLP and attention outputs across eight passes in Parcae, when to refresh them, and what we measured on an H100.">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #fff;
+  --ink: #1d232f;
+  --mute: #5b6475;
+  --line: #e4e8ef;
+  --soft: #f6f8fb;
+  --blue: #1864ab;
+  --accent: #087466;
+  --tint: #dcf4ed;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f131a;
+    --ink: #e6e9ef;
+    --mute: #a3acbb;
+    --line: #303947;
+    --soft: #171c25;
+    --blue: #74b4ff;
+    --accent: #6bddc9;
+    --tint: #123832;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.72 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 760px; margin: auto; padding: 28px 22px 80px; }
+nav, footer { display: flex; justify-content: space-between; font-size: 15px; }
+nav { margin-bottom: 44px; }
+footer { margin-top: 54px; padding-top: 18px; border-top: 1px solid var(--line); }
+a { color: var(--blue); text-underline-offset: 3px; }
+nav a { color: var(--mute); text-decoration: none; }
+nav a:hover { color: var(--ink); }
+header { margin-bottom: 32px; }
+.meta { color: var(--mute); font-size: 15px; margin-bottom: 10px; }
+h1 { font-size: clamp(30px, 5vw, 38px); line-height: 1.18; letter-spacing: -.02em; margin: 0 0 14px; text-wrap: balance; }
+.subtitle { font-size: 19px; color: var(--mute); line-height: 1.55; }
+h2 { font-size: 26px; line-height: 1.3; letter-spacing: -.01em; margin: 48px 0 14px; text-wrap: balance; }
+p { margin: 0 0 18px; }
+strong { font-weight: 650; }
+figure { margin: 28px 0 32px; }
+img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; background: white; }
+figcaption, caption { color: var(--mute); font-size: 14.5px; line-height: 1.55; margin-top: 12px; }
+.equation { font: 1.2em/1.6 Georgia, serif; text-align: center; background: var(--soft); padding: 12px; border-radius: 8px; }
+.equation sub { font-size: .72em; }
+.demo { font-size: 15px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+.demo output { display: block; font-variant-numeric: tabular-nums; }
+.demo input { width: 100%; margin: 12px 0; accent-color: var(--accent); cursor: pointer; }
+.mix { display: flex; height: 12px; background: var(--blue); border-radius: 3px; overflow: hidden; margin-bottom: 10px; }
+.mix span { background: var(--accent); border-right: 2px solid var(--bg); }
+.fresh { color: var(--accent); }
+.cached { color: var(--blue); }
+.schedule { display: grid; grid-template-columns: repeat(8, 1fr); gap: 4px; text-align: center; font-size: 14px; }
+.schedule span { padding: 6px 0; border-radius: 5px; background: var(--soft); }
+.schedule .full { color: var(--accent); background: var(--tint); font-weight: 650; }
+.schedule b { display: block; font-size: 16px; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; font-variant-numeric: tabular-nums; margin: 24px 0; }
+caption { text-align: left; margin: 0 0 8px; }
+th, td { padding: 9px 6px; border-bottom: 1px solid var(--line); text-align: right; }
+th:first-child { text-align: left; }
+tbody th { font-weight: 450; }
+@media (max-width: 600px) {
+  body { font-size: 16px; }
+  main { padding-inline: 16px; }
+  .schedule { grid-template-columns: repeat(4, 1fr); }
+  table { font-size: 14px; }
+}
+</style>
+</head>
+<body>
+<main id="top">
+<nav><a href="/">← Videet Mehta</a><a href="/blog/">Writing</a></nav>
+<article>
+<header>
+  <p class="meta">Videet Mehta · <time datetime="2026-12-18">December 18, 2026</time></p>
+  <h1>What Can a Looped Transformer Reuse?</h1>
+  <p class="subtitle">If a model passes the same token through the same layers eight times, how much work does it need to repeat?</p>
+</header>
+
+<p>Pick a neuron in the feed-forward network of a looped transformer. Suppose it outputs zero for a particular token. What are the odds it’ll still be zero the next time that token comes through?</p>
+<p>In our experiments with Parcae, the answer was <strong>99.8%</strong>. And only about 9% of the neurons were active in the first place.</p>
+<p>During my internship, we tried keeping all eight passes while giving each token a small set of neurons and attention keys to revisit. Reusing the rest sped up decoding by <strong>1.29× at 4K tokens and 1.50× at 32K</strong> on an H100. The tricky part was figuring out how long we could trust an old answer.</p>
+
+<h2>What changes between passes?</h2>
+<p>A looped transformer runs the same block of layers several times before predicting the next token. Each pass gets an updated hidden state. The model can spend more compute refining its prediction without needing a new set of weights for every pass. The GPU still has to read those weights and run the layers again.</p>
+<p>We saw a useful pattern within a token. Many of the same neurons stayed active from one pass to the next. Across tokens, though, the sets looked different. If I picked one set of neurons to keep for the whole sequence, I’d throw away some of the ones that mattered for individual tokens.</p>
+<p>So we let each token pick its own set on an early dense pass. We call that pass the <em>anchor</em>. We save the full output there, including the contributions we plan to skip later.</p>
+
+<h2>Updating the feed-forward network</h2>
+<p>The feed-forward network, or MLP, projects the input into a wider vector of activations <i>h</i>, then projects it back down with a matrix <i>W</i><sub>2</sub>. Each neuron contributes its activation times one column of that matrix.</p>
+<p>We group neighboring neurons into blocks we call experts. Each expert corresponds to a block of rows in the first projection and the matching columns in the second. At the anchor, we rank the experts by the sum of their squared activations and keep the top few for each token.</p>
+<p>On the next pass, we recompute just the selected experts, <i>A</i>. Their old contributions are already in the cached output, so we add only the difference.</p>
+<p class="equation"><i>y</i> ≈ <i>y</i><sub>cached</sub> + <i>W</i><sub>2,A</sub> (<i>h</i><sub>A,new</sub> − <i>h</i><sub>A,cached</sub>)</p>
+<p>For example, suppose one neuron’s activation falls from 3 to 1. We subtract twice its output column from the cached result. Every skipped neuron keeps its previous contribution, even if it was nonzero.</p>
+
+<h2>Attention needs a different update</h2>
+<p>The Chipmunk baseline we tested applies a similar correction to attention. It adds the change in the selected group’s average to the cached output. There’s a catch. Changing one key’s score also changes the weight of every other key through the softmax denominator.</p>
+<p>Imagine a query attending to two groups of keys. The first group accounts for half the attention and returns an average value of 10. The second group returns 2. The combined output is 6. Now double the first group’s unnormalized attention mass while keeping its average at 10. The difference between the old and new group averages is zero, but the right answer has moved to 7⅓.</p>
+<figure>
+  <div class="demo">
+    <label for="mass">Change the <strong class="fresh">selected group’s mass</strong> while the <strong class="cached">cached group’s mass</strong> stays at 1.</label>
+    <input type="range" id="mass" min="0" max="4" step="0.1" value="2">
+    <div class="mix" aria-hidden="true"><span id="share" style="width: 66.67%"></span></div>
+    <output for="mass" id="result">Mass 2.0 · Selected 66.7% · Cached 33.3% · Output 7.33</output>
+  </div>
+  <figcaption>Try moving the slider to 1. Both groups get equal weight again. An update based only on the change in the selected group’s average would return 6 everywhere.</figcaption>
+</figure>
+<script>
+  const mass = document.getElementById('mass');
+  function updateMix() {
+    const m = Number(mass.value);
+    const w = m / (m + 1);
+    document.getElementById('share').style.width = (100 * w) + '%';
+    document.getElementById('result').value =
+      'Mass ' + m.toFixed(1) + ' · Selected ' + (100 * w).toFixed(1) +
+      '% · Cached ' + (100 * (1 - w)).toFixed(1) + '% · Output ' + (10 * w + 2 * (1 - w)).toFixed(2);
+  }
+  mass.addEventListener('input', updateMix);
+  updateMix();
+</script>
+<p>In Parcae, we split the keys into tiles of 16. We keep the query’s own tile and the tiles with the most attention mass. At the anchor we subtract their contribution from the full attention sums, leaving us with the mass and weighted value sum for everything we’ll skip.</p>
+<p>On a sparse pass we scan the selected tiles again, add the cached sums back in, and divide by the combined mass. The weights still sum to one. The approximation is that the skipped tiles keep their old scores and values.</p>
+
+<h2>How long can we trust the cache?</h2>
+<p>A neuron that switches on after the anchor can stay invisible for the rest of the loop. We tried spending one extra dense pass to catch those changes. With eight passes numbered 0 through 7, we tested every refresh position from 2 to 7.</p>
+<figure>
+  <div class="schedule">
+    <span class="full"><b>0</b>Dense</span>
+    <span class="full"><b>1</b>Anchor</span>
+    <span><b>2</b>Sparse</span>
+    <span><b>3</b>Sparse</span>
+    <span class="full"><b>4</b>Refresh</span>
+    <span><b>5</b>Sparse</span>
+    <span><b>6</b>Sparse</span>
+    <span><b>7</b>Sparse</span>
+  </div>
+  <figcaption>The eight passes for one token. We run the full computation on passes 0, 1 and 4. The other five passes update selected blocks.</figcaption>
+</figure>
+<p>Pass 4 worked best at both MLP sparsity levels we tested on Parcae 1.3B. With 32 of 128 experts active on sparse passes, the increase in perplexity over the dense model fell from <strong>0.207 to 0.029</strong>. With only 16 experts active, it fell from 0.411 to 0.085. Lower perplexity means the model assigned higher probability to the tokens it actually saw.</p>
+<p>That refresh costs real work. At 25% retained, three full passes plus five quarter passes add up to 4.25 passes’ worth of MLP blocks. That’s about 53% of the original eight passes, even before we count the cost of choosing experts and reading the cache.</p>
+<figure>
+  <a href="refresh.png"><img src="refresh.png" width="1078" height="737" loading="lazy" alt="Perplexity penalty by refresh position. Both the 16-expert and 32-expert curves bottom out at pass 4, with pass 5 close behind."></a>
+  <figcaption>The dashed lines show the penalty without a refresh. Refreshing at pass 7 still helps, but by then the model has already spent five passes refining a hidden state with stale activations.</figcaption>
+</figure>
+
+<h2>What did fine-tuning buy us?</h2>
+<p>We also tried giving the model practice with the same approximations it would see at inference. For each batch we sampled separate sparsity levels for the MLP and attention, ran the sparse operators in both the forward and backward passes, and switched back to dense computation for the last 10% of training steps.</p>
+<p>On the 770M model, the biggest gain came from sparse attention with a refresh. The MLP alone barely moved. Here, 25% retained means we recompute a quarter of the blocks in each sparse operator on a sparse pass.</p>
+<table>
+  <caption>Parcae 770M core evaluation scores at 25% retained. Higher is better. The fine-tuned dense reference scored 0.2562.</caption>
+  <thead>
+    <tr><th scope="col">Sparse operator</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Gain</th></tr>
+  </thead>
+  <tbody>
+    <tr><th scope="row">MLP</th><td>0.2276</td><td>0.2283</td><td>+0.0007</td></tr>
+    <tr><th scope="row">MLP + refresh</th><td>0.2395</td><td>0.2449</td><td>+0.0054</td></tr>
+    <tr><th scope="row">Attention</th><td>0.2408</td><td>0.2511</td><td>+0.0103</td></tr>
+    <tr><th scope="row">Attention + refresh</th><td>0.2381</td><td>0.2533</td><td><strong>+0.0152</strong></td></tr>
+    <tr><th scope="row">Both + refresh</th><td>0.2383</td><td>0.2477</td><td>+0.0094</td></tr>
+  </tbody>
+</table>
+<p>We saw a much bigger effect on Ouro 1.4B. With one eighth of the experts active, applying sparsity directly to the released model pushed validation perplexity above 1,000. After fine-tuning with sparse operators, it was around 13.</p>
+
+<h2>How much faster was decoding?</h2>
+<p>At a 4K context length, Parcae 1.3B took 47.740 milliseconds per token in eager mode with FlashAttention. Fusing operations and using a CUDA graph brought that down to 8.094 ms before we skipped a single block. That’s the baseline I care about.</p>
+<p>Keeping 25% of the MLP experts and 25% of the attention tiles on sparse passes brought us to <strong>6.800 ms per token</strong>. With the same fractions and a refresh, the 1.3B model scored 0.2826 on the core evaluation, compared with 0.2860 for the dense model. We used the base 1.3B model without fine-tuning.</p>
+<p>For the fastest run, we kept the MLP at 25% and cut attention to 6.25%. That took 6.287 ms per token at 4K, a <strong>1.29× speedup</strong>. The gap grew with context length as each sparse pass could skip more keys.</p>
+<figure>
+  <a href="decode.png"><img src="decode.png" width="1803" height="1056" loading="lazy" alt="Decode speedup over the fused CUDA graph baseline was 1.09× at 512 tokens, 1.14× at 1K, 1.17× at 2K, 1.29× at 4K, 1.40× at 8K, 1.49× at 16K and 1.50× at 32K."></a>
+  <figcaption>Parcae 1.3B on one H100, batch size 1, median over 64 decoded tokens. We refreshed at pass 4. These timings exclude prompt processing.</figcaption>
+</figure>
+<p>At 32K the speedup reached <strong>1.50×</strong>. We don’t have a matching 1.3B core evaluation score for that 6.25% attention setting. Measuring it is the first thing I’d do before deciding how aggressively to skip tiles.</p>
+<p>The part I’d keep experimenting with is the refresh. We gave every token a full pass at exactly the same point, even though each token chose different experts. Could the model tell us when its cached answer was getting stale enough to justify another dense pass?</p>
+</article>
+<footer><a href="/blog/">← All writing</a><a href="#top">Back to top ↑</a></footer>
+</main>
+</body>
+</html>
