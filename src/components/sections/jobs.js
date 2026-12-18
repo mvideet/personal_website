@@ -15,7 +15,18 @@ const Jobs = () => {
   const data = useStaticQuery(graphql`
     query HomeJobsQuery {
       jobs: allMarkdownRemark(
-        filter: { fileAbsolutePath: { regex: "/content/jobs/" } }
+        filter: {
+          fileAbsolutePath: { regex: "/content/jobs/" }
+          frontmatter: {
+            company: {
+              nin: [
+                "Hidden Studios"
+                "Regenerative Neurotechnology Lab"
+                "Houston Learning Algorithms"
+              ]
+            }
+          }
+        }
         sort: { fields: [frontmatter___date], order: DESC }
       ) {
         edges {

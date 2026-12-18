@@ -26,10 +26,10 @@ const Intro = () => (
       <a href="https://inco.ai">Inco</a> as a research intern.
     </p>
     <p>
-      Before that I was at <a href="https://www.together.ai/">Together AI</a>, where I trained
-      universal diffusion speculators using 30% of the compute, and at{' '}
-      <a href="https://hanlab.mit.edu/">HAN Lab</a>, using diffusion language models for speculative
-      decoding. I also pretrained audio encoders for on-device deployment at{' '}
+      From June to December 2026, I worked at <a href="https://www.together.ai/">Together AI</a>,
+      where I trained universal diffusion speculators using 30% of the compute. At{' '}
+      <a href="https://hanlab.mit.edu/">HAN Lab</a>, I used diffusion language models for
+      speculative decoding. I also pretrained audio encoders for on-device deployment at{' '}
       <a href="https://www.liquid.ai/">Liquid AI</a>, forecast marginal prices at{' '}
       <a href="https://mercuria.com">Mercuria Energy Trading</a>, and helped build India's first
       Hindi–English conversational speech model at <a href="https://sarvam.ai">Sarvam AI</a>.
